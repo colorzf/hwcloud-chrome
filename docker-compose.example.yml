@@ -1,0 +1,14 @@
+services:
+  cloudgrow:
+    image: ghcr.io/colorzf/hwcloud-chrome:latest
+    container_name: cloudgrow
+    restart: unless-stopped
+    shm_size: 1gb
+    ports:
+      - "28899:8899"
+    environment:
+      TZ: Asia/Shanghai
+      CLOUDGROW_HOME: /data
+      CLOUDGROW_ADDR: 0.0.0.0:8899
+    volumes:
+      - ./cloudgrow-data:/data

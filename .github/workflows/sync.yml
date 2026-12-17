@@ -1,0 +1,160 @@
+name: Sync hwcloud with Google Chrome
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - scripts/**
+      - .github/workflows/sync.yml
+  schedule:
+    # UTC; Asia/Shanghai and Asia/Hong_Kong: 02:17 and 14:17.
+    - cron: '17 6,18 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild even if this week's upstream image was already synced
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hwcloud-chrome-sync
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check upstream and weekly Chrome refresh
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          upstream='ghcr.io/xiit02/hwcloud:latest'
+          digest=$(docker buildx imagetools inspect "$upstream" | awk '/^Digest:/ {print $2; exit}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Invalid upstream digest'; exit 1; }
+          fingerprint=$(sha256sum Dockerfile .dockerignore scripts/smoke.cjs .github/workflows/sync.yml | sha256sum | cut -c1-12)
+          hash="${digest#sha256:}"
+          tag="upstream-${hash:0:12}-${fingerprint}-$(date -u +%G%V)"
+          {
+            echo "image=$image"
+            echo "tag=$tag"
+            echo "base=ghcr.io/xiit02/hwcloud@$digest"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream: $digest"
+          echo "Build tag: $tag"
+          if [[ "$EVENT_NAME" == 'push' || "$FORCE" == 'true' ]]; then
+            echo 'should_build=true' >> "$GITHUB_OUTPUT"
+          elif docker buildx imagetools inspect "$image:$tag" >/dev/null 2>&1 \
+            && docker buildx imagetools inspect "$image:latest" >/dev/null 2>&1; then
+            echo 'should_build=false' >> "$GITHUB_OUTPUT"
+            echo 'Already synced this week; skipping.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'should_build=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build candidate
+        if: steps.check.outputs.should_build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          pull: true
+          load: true
+          tags: hwcloud-chrome:check
+          build-args: |
+            UPSTREAM_IMAGE=${{ steps.check.outputs.base }}
+          # Refresh apt/Chrome even when the upstream digest is unchanged.
+          no-cache-filters: chrome
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=hwcloud-chrome
+            org.opencontainers.image.description=Upstream CloudGrow with genuine Google Chrome (amd64)
+            io.hwcloud-chrome.upstream-digest=${{ steps.check.outputs.digest }}
+
+      - name: Verify headed Chrome and Client Hints
+        if: steps.check.outputs.should_build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --shm-size=1g --entrypoint /bin/bash \
+            -v "$PWD/scripts:/checks:ro" hwcloud-chrome:check -ec '
+              Xvfb "$DISPLAY" -screen 0 1440x900x24 -ac +render -noreset >/tmp/xvfb-test.log 2>&1 &
+              sleep 1
+              "$PLAYWRIGHT_DRIVER_PATH/node" /checks/smoke.cjs
+            '
+
+      - name: Publish verified image
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          IMAGE: ${{ steps.check.outputs.image }}
+          TAG: ${{ steps.check.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker tag hwcloud-chrome:check "$IMAGE:latest"
+          docker tag hwcloud-chrome:check "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          # Write the sync marker only after latest was published successfully.
+          docker push "$IMAGE:$TAG"
+          {
+            echo 'Published verified image:'
+            echo "\`$IMAGE:latest\`"
+            echo "Rollback tag: \`$TAG\`"
+            echo 'Chrome launched in headed mode and sent its genuine Google Chrome Client Hints.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  keep-schedule-active:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Keep repository active before GitHub's inactivity limit
+        shell: bash
+        run: |
+          set -euo pipefail
+          now=$(date -u +%s)
+          last=$(git log -1 --format=%ct)
+          if (( now - last < 30 * 86400 )); then
+            echo 'Repository is active; no keepalive commit needed.'
+            exit 0
+          fi
+          date -u +%FT%TZ > .github/keepalive
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/keepalive
+          git commit -m 'chore: keep scheduled image builds active'
+          git push origin HEAD:main
