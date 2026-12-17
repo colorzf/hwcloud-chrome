@@ -56,7 +56,16 @@ jobs:
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           upstream='ghcr.io/xiit02/hwcloud:latest'
-          digest=$(docker buildx imagetools inspect "$upstream" | awk '/^Digest:/ {print $2; exit}')
+          upstream_info=''
+          for attempt in 1 2 3; do
+            if upstream_info=$(docker buildx imagetools inspect "$upstream"); then
+              break
+            fi
+            echo "Upstream inspection failed (attempt $attempt/3); retrying."
+            sleep 5
+          done
+          # Consume the complete output: early awk exit can break Buildx's pipe.
+          digest=$(awk '/^Digest:/ {print $2}' <<< "$upstream_info")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Invalid upstream digest'; exit 1; }
           fingerprint=$(sha256sum Dockerfile .dockerignore scripts/smoke.cjs .github/workflows/sync.yml | sha256sum | cut -c1-12)
           hash="${digest#sha256:}"
