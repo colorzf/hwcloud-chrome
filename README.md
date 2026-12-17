@@ -4,6 +4,8 @@
 
 镜像：`ghcr.io/colorzf/hwcloud-chrome:latest`，仅支持 `linux/amd64`。
 
+首次构建和 Chrome 测试已于 2026-12-17 通过，镜像已验证可匿名拉取。
+
 ## 自动更新
 
 - 每天北京时间 / 香港时间 **02:17、14:17** 检查上游镜像 digest（GitHub 定时执行可能延迟）。
@@ -18,7 +20,7 @@
 
 ## 第一次使用
 
-1. 首次 Actions 构建成功后，将 GitHub Packages 中的 `hwcloud-chrome` 镜像可见性设为 **Public**，供服务器匿名拉取。
+1. 确认镜像为 **Public**，供服务器匿名拉取；本仓库的首次发布已完成此项验证。自行复制此仓库时，若镜像为私有，可到 GitHub Packages 中修改可见性。
 2. 在现有 Portainer Stack / Compose 中将镜像改为：
 
    ```yaml
